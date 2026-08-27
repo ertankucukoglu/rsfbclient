@@ -322,6 +322,85 @@ mk_tests_default! {
 
     #[test]
     #[allow(clippy::float_cmp)]
+    #[cfg(all(feature = "native_client", not(feature = "pure_rust")))]
+    fn int128_mapping_respects_numeric_subtype() -> Result<(), FbError> {
+        let mut builder = cbuilder();
+        #[cfg(not(feature = "embedded_tests"))]
+        if let Ok(port) = std::env::var("RSFBCLIENT_TEST_PORT") {
+            let port = port.parse::<u16>().map_err(|error| {
+                FbError::from(format!("Invalid RSFBCLIENT_TEST_PORT value: {error}"))
+            })?;
+            builder.port(port);
+        }
+        if let Ok(db_name) = std::env::var("RSFBCLIENT_TEST_DB") {
+            builder.db_name(db_name);
+        }
+        if let Ok(user) = std::env::var("RSFBCLIENT_TEST_USER") {
+            builder.user(user);
+        }
+        #[cfg(not(feature = "embedded_tests"))]
+        if let Ok(pass) = std::env::var("RSFBCLIENT_TEST_PASS") {
+            builder.pass(pass);
+        }
+        let mut conn = builder.connect()?;
+
+        if conn.server_engine()? < EngineVersion::V4 {
+            return Ok(());
+        }
+
+        conn.execute("set bind of int128 to native", ())?;
+        conn.execute("set bind of decfloat to native", ())?;
+
+        let expected_int128 = 123456789012345678901234567890_i128;
+        let (positive, negative): (i128, i128) = conn
+            .query_first(
+                "select cast(123456789012345678901234567890 as int128), cast(-123456789012345678901234567890 as int128) from rdb$database",
+                (),
+            )?
+            .expect("INT128 query must return one row");
+        assert_eq!(positive, expected_int128);
+        assert_eq!(negative, -expected_int128);
+
+        let (parameter,): (i128,) = conn
+            .query_first("select cast(? as int128) from rdb$database", (expected_int128,))?
+            .expect("INT128 parameter query must return one row");
+        assert_eq!(parameter, expected_int128);
+
+        let int128_sql = "select \
+            cast(123.4567 as decimal(20,4)), \
+            cast(cast(123.4567 as decimal(20,4)) as double precision), \
+            cast(12345678901234567890.1234 as decimal(29,4)), \
+            cast(cast(12345678901234567890.1234 as decimal(29,4)) as double precision) \
+            from rdb$database";
+        let assert_int128_values = |row: Option<(f64, f64, f64, f64)>| {
+            let (decimal_20, expected_20, decimal_29, expected_29) =
+                row.expect("INT128 query must return one row");
+            assert_eq!(decimal_20, expected_20);
+            assert_eq!(decimal_29, expected_29);
+        };
+
+        assert_int128_values(conn.query_first(int128_sql, ())?);
+
+        for attempt in 0..600 {
+            let result: Result<Option<(f64,)>, FbError> = conn.query_first(
+                "select cast(1 as decfloat(34)) from rdb$database",
+                (),
+            );
+            let error = result.expect_err("DECFLOAT(34) result must remain unsupported");
+            let message = error.to_string();
+            assert!(
+                message.contains("Unsupported column type (32762"),
+                "unexpected error at attempt {attempt}: {message}"
+            );
+        }
+
+        assert_int128_values(conn.query_first(int128_sql, ())?);
+
+        Ok(())
+    }
+
+    #[test]
+    #[allow(clippy::float_cmp)]
     fn float_points() -> Result<(), FbError> {
         let mut conn = cbuilder().connect()?;
 
